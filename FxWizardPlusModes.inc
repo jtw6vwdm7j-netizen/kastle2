@@ -20,6 +20,12 @@ constexpr uint32_t kShimmerRatios[] = {
 };
 constexpr int32_t kShimmerSteps = static_cast<int32_t>(sizeof(kShimmerRatios) / sizeof(kShimmerRatios[0]));
 
+// MOSAIC pitch: chromatic, -12 .. +12 semitones
+constexpr uint32_t kSemitoneRatios[] = {
+    32768, 34716, 36781, 38968, 41285, 43740, 46341, 49097, 52016, 55109, 58386, 61858, 65536,
+    69433, 73562, 77936, 82570, 87480, 92682, 98193, 104032, 110218, 116772, 123715, 131072};
+constexpr int32_t kSemitoneSteps = static_cast<int32_t>(sizeof(kSemitoneRatios) / sizeof(kSemitoneRatios[0]));
+
 constexpr int32_t kGrainWetLevel = 22938; // 0.7 - how loud the grains are in the wet signal
 
 /** Pot value (POT_MIN..POT_MAX) -> 0..32767 */
@@ -48,6 +54,12 @@ void AppFxWizardPlus::ReverbShimmerAttach()
     grains_l_.attach(delay_right_->GetRawBuffer(), half, 0x1234567u);
     grains_r_.attach(delay_right_->GetRawBuffer() + half, half, 0x7654321u);
 
+    // MOSAIC uses both long-delay buffers completely (2 x 1.15 s, stereo)
+    const size_t len_l = delay_left_->GetMaxLength();
+    const size_t len_r = delay_right_->GetMaxLength();
+    cloud_.attach(delay_left_->GetRawBuffer(), delay_right_->GetRawBuffer(),
+                  static_cast<uint32_t>(len_l < len_r ? len_l : len_r));
+
     rs_ready_ = false;
     rs_active_ = false;
 }
@@ -58,6 +70,7 @@ void AppFxWizardPlus::ModeReverbShimmerInit()
     rs_ready_ = false;
     std::atomic_signal_fence(std::memory_order_seq_cst);
 
+    cloud_.clear(); // wipes both shared buffers completely
     reverb_.clear();
     grains_l_.clear();
     grains_r_.clear();
@@ -129,7 +142,21 @@ void AppFxWizardPlus::ModeShimmer()
           rr + fxplus::mulq(rs_grain_r_, kGrainWetLevel));
 }
 
-void AppFxWizardPlus::UiReverbShimmer(int32_t dry_wet, int32_t feedback, int32_t time, int32_t stereo)
+void AppFxWizardPlus::ModeMosaic()
+{
+    if (!rs_ready_)
+    {
+        output_left_ = input_left_;
+        output_right_ = input_right_;
+        return;
+    }
+    int32_t wl;
+    int32_t wr;
+    cloud_.process(fxplus::sat16(input_left_), fxplus::sat16(input_right_), wl, wr);
+    RsMix(wl, wr);
+}
+
+void AppFxWizardPlus::UiReverbShimmer(int32_t dry_wet, int32_t feedback, int32_t time, int32_t stereo, bool clock_triggered)
 {
     // We mix dry/wet ourselves (smoothly), so the global mix is fully wet
     // and the global feedback path is switched off.
@@ -143,6 +170,8 @@ void AppFxWizardPlus::UiReverbShimmer(int32_t dry_wet, int32_t feedback, int32_t
     const int32_t s = rs_norm(stereo);
 
     rs_mix_target_ = a;
+
+    (void)clock_triggered;
 
     if (mode_ == Mode::REVERB)
     {
@@ -160,6 +189,33 @@ void AppFxWizardPlus::UiReverbShimmer(int32_t dry_wet, int32_t feedback, int32_t
         // STEREO (SHIFT + FEEDBACK MOD) = tank modulation / chorus depth
         reverb_.setModDepth(rs_lerp(0, 24 * 256, s));
         reverb_.setFreeze(rs_freeze_);
+    }
+    else if (mode_ == Mode::MOSAIC)
+    {
+        // TIME = pitch, chromatic -12 .. +12 semitones (TIME CV / stepped CV can sequence it)
+        int32_t semi = (t * kSemitoneSteps) >> 15;
+        if (semi >= kSemitoneSteps)
+        {
+            semi = kSemitoneSteps - 1;
+        }
+        cloud_.setPitch(kSemitoneRatios[semi]);
+
+        // FEEDBACK = texture: few long grains (left) .. many tiny grains (right)
+        const int32_t inv = 32767 - f;
+        const uint32_t len = 660 + static_cast<uint32_t>((((inv * inv) >> 15) * 11025) >> 15); // 265 ms .. 15 ms
+        const int32_t grains = 2 + ((f * 7) >> 15);                                             // 2 .. 8
+        cloud_.setTexture(len, grains);
+
+        // STEREO = chaos: spray, stereo spread, reverse grains, octave jumps, timing jitter
+        cloud_.setChaos(s);
+
+        // TRIG = freeze; while frozen the read head scans at half speed (time-stretch),
+        // every clock pulse throws it to a new random spot
+        cloud_.setFreeze(rs_freeze_);
+        if (clock_triggered && rs_freeze_)
+        {
+            cloud_.jump();
+        }
     }
     else // SHIMMER
     {

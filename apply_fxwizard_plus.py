@@ -7,6 +7,7 @@ and adds two new modes:
 
     slot 2 (cyan)    REVERB   - replaces the flanger
     slot 10 (violet) SHIMMER  - granular pitch shifter feeding a reverb
+    slot 11 (red)    MOSAIC   - granular cloud (pitch, texture, chaos, freeze/scan)
 
 Nothing outside the new folder is modified. The official FX Wizard sources
 stay untouched, so you can always build or flash the original again.
@@ -95,9 +96,9 @@ def main():
                    r'\1#include "ReverbShimmer.hpp"\n', "include cc.hpp")
     hpp = sub_once(hpp, r"FLANGER,(\s*)// CYAN", r"REVERB,\1 // CYAN  (FX Wizard Plus)", "enum FLANGER")
     hpp = sub_once(hpp, r"(SHIFTER,\s*// LIGHT PINK\n)",
-                   r"\1        SHIMMER,  // VIOLET (FX Wizard Plus)\n", "enum SHIFTER")
+                   r"\1        SHIMMER,  // VIOLET (FX Wizard Plus)\n        MOSAIC,   // RED    (FX Wizard Plus)\n", "enum SHIFTER")
     hpp = sub_once(hpp, r"(WS2812::LIGHT_PINK,\n)(\s*\};)",
-                   r"\1        WS2812::VIOLET,\n\2", "LED colors")
+                   r"\1        WS2812::VIOLET,\n        WS2812::RED,\n\2", "LED colors")
     hpp = sub_once(hpp, r"return 0xB1;", f"return {APP_ID}; // FX Wizard Plus (own EEPROM space)", "app id")
 
     members = """
@@ -105,6 +106,7 @@ def main():
     fxplus::PlateReverb reverb_;
     fxplus::GrainShifter grains_l_;
     fxplus::GrainShifter grains_r_;
+    fxplus::GrainCloud cloud_;
     volatile bool rs_ready_ = false;   // buffers cleared and attached
     volatile bool rs_freeze_ = false;  // toggled by TRIG / MIDI note
     bool rs_active_ = false;           // one of our modes is running
@@ -118,8 +120,10 @@ def main():
     void ModeReverbShimmerInit();
     void ModeReverb();
     void ModeShimmer();
+    void ModeMosaic();
+    bool IsPlusMode() const { return mode_ == Mode::REVERB || mode_ == Mode::SHIMMER || mode_ == Mode::MOSAIC; }
     void RsMix(int32_t wet_l, int32_t wet_r);
-    void UiReverbShimmer(int32_t dry_wet, int32_t feedback, int32_t time, int32_t stereo);
+    void UiReverbShimmer(int32_t dry_wet, int32_t feedback, int32_t time, int32_t stereo, bool clock_triggered);
     // -------------------------------------------------------------------
 
 """
@@ -134,12 +138,13 @@ def main():
     # 2) audio dispatch
     cpp = sub_once(cpp, r"case Mode::REVERB:(\s*)ModeFlanger\(\);(\s*)break;",
                    lambda m: ("case Mode::REVERB:" + m.group(1) + "ModeReverb();" + m.group(2) + "break;\n"
-                              "\n        case Mode::SHIMMER:" + m.group(1) + "ModeShimmer();" + m.group(2) + "break;"),
+                              "\n        case Mode::SHIMMER:" + m.group(1) + "ModeShimmer();" + m.group(2) + "break;\n"
+                              "\n        case Mode::MOSAIC:" + m.group(1) + "ModeMosaic();" + m.group(2) + "break;"),
                    "AudioLoop dispatch")
 
     # 3) ModeInit dispatch
     cpp = sub_once(cpp, r"case Mode::REVERB:(\s*)ModeFlangerInit\(\);(\s*)break;",
-                   lambda m: ("case Mode::REVERB:\n    case Mode::SHIMMER:" + m.group(1) +
+                   lambda m: ("case Mode::REVERB:\n    case Mode::SHIMMER:\n    case Mode::MOSAIC:" + m.group(1) +
                               "ModeReverbShimmerInit();" + m.group(2) + "break;"),
                    "ModeInit dispatch")
 
@@ -147,7 +152,7 @@ def main():
     leave = """
     {
         // FX Wizard Plus: our modes borrow the long-delay memory
-        const bool rs_now = (mode_ == Mode::REVERB || mode_ == Mode::SHIMMER);
+        const bool rs_now = IsPlusMode();
         if (rs_active_ && !rs_now)
         {
             rs_ready_ = false;
@@ -163,25 +168,25 @@ def main():
 
     # 5) long delay must not be written in SHIMMER either
     cpp = sub_once(cpp, r"case Mode::REVERB:(\s*)case Mode::PITCHER:",
-                   r"case Mode::REVERB:\1case Mode::SHIMMER:\1case Mode::PITCHER:", "WorkLongDelay")
+                   r"case Mode::REVERB:\1case Mode::SHIMMER:\1case Mode::MOSAIC:\1case Mode::PITCHER:", "WorkLongDelay")
 
     # 6) TRIG toggles freeze in our modes
     cpp = sub_once(cpp, r"(trigger_blink_counter = 40;\n)",
-                   r"\1\n    if (mode_ == Mode::REVERB || mode_ == Mode::SHIMMER)\n    {\n"
+                   r"\1\n    if (IsPlusMode())\n    {\n"
                    r"        rs_freeze_ = !rs_freeze_;\n        return;\n    }\n", "ModeTrigger")
     cpp = sub_once(cpp, r"case Mode::REVERB:(\s*)lfo_left_\.Reset\(\);",
-                   r"case Mode::REVERB:\n    case Mode::SHIMMER:\1lfo_left_.Reset();", "ModeTrigger switch")
+                   r"case Mode::REVERB:\n    case Mode::SHIMMER:\n    case Mode::MOSAIC:\1lfo_left_.Reset();", "ModeTrigger switch")
 
     # 7) UI parameters
-    ui = ("\n    if (mode_ == Mode::REVERB || mode_ == Mode::SHIMMER)\n    {\n"
-          "        UiReverbShimmer(dry_wet, feedback, time, stereo);\n    }\n"
-          "    else switch (mode_)\n    {\n    case Mode::SHIMMER:\n        break;\n\n    case Mode::CRUSHER:")
+    ui = ("\n    if (IsPlusMode())\n    {\n"
+          "        UiReverbShimmer(dry_wet, feedback, time, stereo, clock_triggered);\n    }\n"
+          "    else switch (mode_)\n    {\n    case Mode::SHIMMER:\n    case Mode::MOSAIC:\n        break;\n\n    case Mode::CRUSHER:")
     cpp = sub_once(cpp, r"\n[ \t]*switch \(mode_\)\s*\{\s*case Mode::CRUSHER:(?=\s*SetDryWet\(curve_map\(dry_wet, kMapCrusherGlobalDryWet\)\);)",
                    lambda m: ui, "UiLoop switch")
 
     # 8) LED: dimmed colour while frozen
     cpp = sub_once(cpp, r"(uint32_t color = kLedColors\[mode_\];\n)",
-                   r"\1        if (rs_freeze_ && (mode_ == Mode::REVERB || mode_ == Mode::SHIMMER))\n"
+                   r"\1        if (rs_freeze_ && IsPlusMode())\n"
                    r"        {\n            color = WS2812::ApplyBrightness(color, 50);\n        }\n", "LED colour")
 
     # 9) includes + new member functions
@@ -225,8 +230,8 @@ def main():
         "    APP_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/AppFxWizardPlus.cpp\n"
         ")\n", encoding="utf-8")
     (dst / "README.md").write_text(
-        "# FX Wizard Plus\n\nFork of the Bastl FX Wizard with REVERB (slot 2, replaces the flanger) "
-        "and SHIMMER (slot 10). See the original FX Wizard README for everything else.\n", encoding="utf-8")
+        "# FX Wizard Plus\n\nFork of the Bastl FX Wizard with REVERB (slot 2, replaces the flanger), "
+        "SHIMMER (slot 10) and MOSAIC (slot 11). See the original FX Wizard README for everything else.\n", encoding="utf-8")
 
     print(f"OK - {dst} angelegt.")
     print("Weiter mit:  ./configure.sh  &&  cd code/build  &&  make fx-wizard-plus")
