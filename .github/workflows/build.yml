@@ -22,7 +22,7 @@ jobs:
 
       - name: Pico SDK
         run: |
-          git clone --depth 1 -b 2.1.1 https://github.com/raspberrypi/pico-sdk.git "$HOME/pico-sdk"
+          git clone --depth 1 -b 2.2.0 https://github.com/raspberrypi/pico-sdk.git "$HOME/pico-sdk"
           cd "$HOME/pico-sdk" && git submodule update --init --depth 1 lib/tinyusb
           echo "PICO_SDK_PATH=$HOME/pico-sdk" >> "$GITHUB_ENV"
 
