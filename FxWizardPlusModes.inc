@@ -1,0 +1,194 @@
+
+// ===========================================================================
+// FX Wizard Plus - REVERB and SHIMMER modes
+// (appended to the copied AppFxWizardPlus.cpp by apply_fxwizard_plus.py)
+// ===========================================================================
+
+namespace
+{
+// SHIMMER intervals selected by TIME (left -> right), 16.16 playback ratios
+constexpr uint32_t kShimmerRatios[] = {
+    32768,  // -12 semitones
+    43740,  //  -7
+    49097,  //  -5
+    65536,  //   0  (pure granular texture)
+    87480,  //  +5
+    98193,  //  +7
+    131072, // +12  (classic shimmer)
+    196386, // +19
+    262144, // +24
+};
+constexpr int32_t kShimmerSteps = static_cast<int32_t>(sizeof(kShimmerRatios) / sizeof(kShimmerRatios[0]));
+
+constexpr int32_t kGrainWetLevel = 22938; // 0.7 - how loud the grains are in the wet signal
+
+/** Pot value (POT_MIN..POT_MAX) -> 0..32767 */
+inline int32_t rs_norm(int32_t v)
+{
+    const int64_t n = (static_cast<int64_t>(v) - POT_MIN) * 32767 / (POT_MAX - POT_MIN);
+    return static_cast<int32_t>(n < 0 ? 0 : (n > 32767 ? 32767 : n));
+}
+
+/** a + (b - a) * x, x in 0..32767 */
+inline int32_t rs_lerp(int32_t a, int32_t b, int32_t x)
+{
+    return a + static_cast<int32_t>((static_cast<int64_t>(b - a) * x) >> 15);
+}
+} // namespace
+
+void AppFxWizardPlus::ReverbShimmerAttach()
+{
+    fxplus::initHann();
+
+    // REVERB lives in the left long-delay buffer (needs ~47.6k of 50.8k samples)
+    reverb_.attach(delay_left_->GetRawBuffer(), static_cast<uint32_t>(delay_left_->GetMaxLength()));
+
+    // Grain buffers: the right long-delay buffer split in two (2 x 0.57 s)
+    const uint32_t half = static_cast<uint32_t>(delay_right_->GetMaxLength()) / 2;
+    grains_l_.attach(delay_right_->GetRawBuffer(), half, 0x1234567u);
+    grains_r_.attach(delay_right_->GetRawBuffer() + half, half, 0x7654321u);
+
+    rs_ready_ = false;
+    rs_active_ = false;
+}
+
+void AppFxWizardPlus::ModeReverbShimmerInit()
+{
+    // Audio keeps passing dry signal while the shared buffers are wiped
+    rs_ready_ = false;
+    std::atomic_signal_fence(std::memory_order_seq_cst);
+
+    reverb_.clear();
+    grains_l_.clear();
+    grains_r_.clear();
+    rs_grain_l_ = 0;
+    rs_grain_r_ = 0;
+    rs_fade_ = 0;
+    rs_freeze_ = false;
+
+    std::atomic_signal_fence(std::memory_order_seq_cst);
+    rs_ready_ = true;
+}
+
+void AppFxWizardPlus::RsMix(int32_t wet_l, int32_t wet_r)
+{
+    // smooth dry/wet and fade the wet signal in after a mode change
+    rs_mix_ += (rs_mix_target_ - rs_mix_) >> 7;
+    if (rs_fade_ < 32767)
+    {
+        rs_fade_ += 16;
+        if (rs_fade_ > 32767)
+        {
+            rs_fade_ = 32767;
+        }
+    }
+    const int32_t wet_gain = fxplus::mulq(rs_mix_, rs_fade_);
+    const int32_t dry_gain = 32767 - rs_mix_;
+
+    output_left_ = fxplus::sat16(fxplus::mulq(fxplus::sat16(input_left_), dry_gain) + fxplus::mulq(fxplus::sat16(wet_l), wet_gain));
+    output_right_ = fxplus::sat16(fxplus::mulq(fxplus::sat16(input_right_), dry_gain) + fxplus::mulq(fxplus::sat16(wet_r), wet_gain));
+}
+
+void AppFxWizardPlus::ModeReverb()
+{
+    if (!rs_ready_)
+    {
+        output_left_ = input_left_;
+        output_right_ = input_right_;
+        return;
+    }
+    int32_t rl;
+    int32_t rr;
+    reverb_.process((input_left_ + input_right_) >> 1, rl, rr);
+    RsMix(rl, rr);
+}
+
+void AppFxWizardPlus::ModeShimmer()
+{
+    if (!rs_ready_)
+    {
+        output_left_ = input_left_;
+        output_right_ = input_right_;
+        return;
+    }
+
+    // pitched grains (from the previous sample) are fed back into the reverb
+    const int32_t grains_mono = (rs_grain_l_ + rs_grain_r_) >> 1;
+    const int32_t in_mono = (input_left_ + input_right_) >> 1;
+    const int32_t rev_in = fxplus::softclip(in_mono + fxplus::mulq(rs_shimmer_fb_, grains_mono));
+
+    int32_t rl;
+    int32_t rr;
+    reverb_.process(rev_in, rl, rr);
+
+    // grains are cut from the dry signal plus the reverb tail
+    rs_grain_l_ = grains_l_.process((input_left_ + rl) >> 1);
+    rs_grain_r_ = grains_r_.process((input_right_ + rr) >> 1);
+
+    RsMix(rl + fxplus::mulq(rs_grain_l_, kGrainWetLevel),
+          rr + fxplus::mulq(rs_grain_r_, kGrainWetLevel));
+}
+
+void AppFxWizardPlus::UiReverbShimmer(int32_t dry_wet, int32_t feedback, int32_t time, int32_t stereo)
+{
+    // We mix dry/wet ourselves (smoothly), so the global mix is fully wet
+    // and the global feedback path is switched off.
+    SetDryWet(Q15_MAX);
+    feedback_volume_ = Q15_ZERO;
+    feedback_delay_ = 100;
+
+    const int32_t a = rs_norm(dry_wet);
+    const int32_t f = rs_norm(feedback);
+    const int32_t t = rs_norm(time);
+    const int32_t s = rs_norm(stereo);
+
+    rs_mix_target_ = a;
+
+    if (mode_ == Mode::REVERB)
+    {
+        // FEEDBACK = decay time, the last few percent = (almost) endless
+        int32_t decay = rs_lerp(9830, 32113, f); // 0.30 .. 0.98
+        if (f > 31800)
+        {
+            decay = 32604; // 0.995
+        }
+        reverb_.setDecay(decay);
+        reverb_.setDamping(rs_lerp(29491, 19661, f)); // long tails get darker
+        // TIME = room size (small room .. huge hall) and predelay
+        reverb_.setSize(static_cast<uint32_t>(rs_lerp(16384, 85197, t)));
+        reverb_.setPredelay(static_cast<uint32_t>(rs_lerp(100, 3500, t)));
+        // STEREO (SHIFT + FEEDBACK MOD) = tank modulation / chorus depth
+        reverb_.setModDepth(rs_lerp(0, 24 * 256, s));
+        reverb_.setFreeze(rs_freeze_);
+    }
+    else // SHIMMER
+    {
+        reverb_.setDecay(rs_lerp(26214, 31130, f)); // 0.80 .. 0.95
+        reverb_.setDamping(22938);
+        reverb_.setSize(65536);
+        reverb_.setPredelay(800);
+        reverb_.setModDepth(6 * 256);
+        reverb_.setFreeze(false);
+
+        // FEEDBACK = how much of the pitched signal goes back into the reverb
+        rs_shimmer_fb_ = rs_lerp(0, 21299, f); // max 0.65
+
+        // TIME = interval
+        int32_t step = (t * kShimmerSteps) >> 15;
+        if (step >= kShimmerSteps)
+        {
+            step = kShimmerSteps - 1;
+        }
+        const uint32_t ratio = kShimmerRatios[step];
+
+        // STEREO = clean shimmer (long grains) .. granular cloud (short grains, random spray)
+        const uint32_t len = static_cast<uint32_t>(rs_lerp(5300, 1100, s));   // 120 ms .. 25 ms
+        const uint32_t spray = static_cast<uint32_t>(rs_lerp(0, 11000, s));   // 0 .. 250 ms
+        grains_l_.setParams(ratio, len, spray);
+        grains_r_.setParams(ratio, len, spray);
+
+        // TRIG = freeze the grain buffer (granular freeze)
+        grains_l_.setFreeze(rs_freeze_);
+        grains_r_.setFreeze(rs_freeze_);
+    }
+}
