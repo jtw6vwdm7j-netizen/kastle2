@@ -1,0 +1,42 @@
+name: Build FX Wizard Plus
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "apply_fxwizard_plus.py"
+      - "ReverbShimmer.hpp"
+      - "FxWizardPlusModes.inc"
+      - ".github/workflows/build.yml"
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: ARM toolchain
+        uses: carlosperate/arm-none-eabi-gcc-action@v1
+        with:
+          release: "14.2.Rel1"
+
+      - name: Pico SDK
+        run: |
+          git clone --depth 1 -b 2.1.1 https://github.com/raspberrypi/pico-sdk.git "$HOME/pico-sdk"
+          cd "$HOME/pico-sdk" && git submodule update --init --depth 1 lib/tinyusb
+          echo "PICO_SDK_PATH=$HOME/pico-sdk" >> "$GITHUB_ENV"
+
+      - name: Create FxWizardPlus
+        run: python3 apply_fxwizard_plus.py . --force
+
+      - name: Build
+        run: |
+          mkdir -p code/build && cd code/build
+          cmake -DCMAKE_BUILD_TYPE=Release ..
+          make -j4 fx-wizard-plus
+
+      - name: Upload .uf2
+        uses: actions/upload-artifact@v4
+        with:
+          name: fx-wizard-plus-uf2
+          path: code/build/output/*fx-wizard-plus*.uf2
