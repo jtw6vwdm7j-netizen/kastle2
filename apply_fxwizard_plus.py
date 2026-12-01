@@ -6,8 +6,8 @@ Creates  code/src/apps/FxWizardPlus/  as a COPY of the official FX Wizard app
 and adds two new modes:
 
     slot 2 (cyan)    REVERB   - replaces the flanger
-    slot 10 (violet) SHIMMER  - granular pitch shifter feeding a reverb
-    slot 11 (red)    MOSAIC   - granular cloud (pitch, texture, chaos, freeze/scan)
+    slot 10 (light blue) SHIMMER  - granular pitch shifter feeding a reverb
+    slot 11 (warm white) MOSAIC   - granular cloud (pitch, texture, chaos, freeze/scan)
 
 Nothing outside the new folder is modified. The official FX Wizard sources
 stay untouched, so you can always build or flash the original again.
@@ -96,9 +96,9 @@ def main():
                    r'\1#include "ReverbShimmer.hpp"\n', "include cc.hpp")
     hpp = sub_once(hpp, r"FLANGER,(\s*)// CYAN", r"REVERB,\1 // CYAN  (FX Wizard Plus)", "enum FLANGER")
     hpp = sub_once(hpp, r"(SHIFTER,\s*// LIGHT PINK\n)",
-                   r"\1        SHIMMER,  // VIOLET (FX Wizard Plus)\n        MOSAIC,   // RED    (FX Wizard Plus)\n", "enum SHIFTER")
+                   r"\1        SHIMMER,  // LIGHT BLUE (FX Wizard Plus)\n        MOSAIC,   // WARM WHITE (FX Wizard Plus)\n", "enum SHIFTER")
     hpp = sub_once(hpp, r"(WS2812::LIGHT_PINK,\n)(\s*\};)",
-                   r"\1        WS2812::VIOLET,\n        WS2812::RED,\n\2", "LED colors")
+                   r"\1        WS2812::LIGHT_BLUE,\n        WS2812::WARM_WHITE,\n\2", "LED colors")
     hpp = sub_once(hpp, r"return 0xB1;", f"return {APP_ID}; // FX Wizard Plus (own EEPROM space)", "app id")
 
     members = """
