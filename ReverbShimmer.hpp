@@ -379,6 +379,7 @@ public:
             g.on = false;
         }
         hop_ = 0;
+        pa_ = pb_ = po_ = 0;
     }
 
     /**
@@ -395,11 +396,24 @@ public:
 
     void setFreeze(bool f) { freeze_ = f; }
 
+    /**
+     * Tone control for clean upward shifts: a 2-pole lowpass before the grain buffer
+     * (anti-aliasing, so octaves up do not fold back as metallic noise) and a 1-pole after it.
+     * 32767 = filter off.
+     */
+    void setTone(int32_t pre_q15, int32_t post_q15)
+    {
+        pre_ = pre_q15 < 1000 ? 1000 : (pre_q15 > 32767 ? 32767 : pre_q15);
+        post_ = post_q15 < 1000 ? 1000 : (post_q15 > 32767 ? 32767 : post_q15);
+    }
+
     inline int32_t process(int32_t in)
     {
         if (!freeze_)
         {
-            line_.write(in);
+            pa_ += mulq(pre_, sat16(in) - pa_);
+            pb_ += mulq(pre_, pa_ - pb_);
+            line_.write(pb_);
         }
 
         if (hop_ == 0)
@@ -451,7 +465,8 @@ public:
             g.win = nw;
         }
         // 2 Hann windows at 1/2 hop sum to exactly 1.0
-        return sat16(sum);
+        po_ += mulq(post_, sat16(sum) - po_);
+        return sat16(po_);
     }
 
 private:
@@ -521,6 +536,9 @@ private:
     uint32_t cur_len_ = 4410;
     Rng rng_;
 
+    int32_t pa_ = 0, pb_ = 0, po_ = 0;
+    volatile int32_t pre_ = 32767;
+    volatile int32_t post_ = 32767;
     volatile uint32_t ratio16_ = 131072;
     volatile uint32_t len_ = 4410;
     volatile uint32_t spray_ = 0;

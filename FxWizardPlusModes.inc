@@ -26,7 +26,6 @@ constexpr uint32_t kSemitoneRatios[] = {
     69433, 73562, 77936, 82570, 87480, 92682, 98193, 104032, 110218, 116772, 123715, 131072};
 constexpr int32_t kSemitoneSteps = static_cast<int32_t>(sizeof(kSemitoneRatios) / sizeof(kSemitoneRatios[0]));
 
-constexpr int32_t kGrainWetLevel = 22938; // 0.7 - how loud the grains are in the wet signal
 
 /** Pot value (POT_MIN..POT_MAX) -> 0..32767 */
 inline int32_t rs_norm(int32_t v)
@@ -125,21 +124,25 @@ void AppFxWizardPlus::ModeShimmer()
         return;
     }
 
-    // pitched grains (from the previous sample) are fed back into the reverb
+    // Classic shimmer: the pitch shifter sits only inside the reverb's feedback loop.
+    // The input gets 6 dB headroom so hot eurorack levels never hit the soft clipper.
     const int32_t grains_mono = (rs_grain_l_ + rs_grain_r_) >> 1;
-    const int32_t in_mono = (input_left_ + input_right_) >> 1;
+    const int32_t in_mono = (fxplus::sat16(input_left_) + fxplus::sat16(input_right_)) >> 2;
     const int32_t rev_in = fxplus::softclip(in_mono + fxplus::mulq(rs_shimmer_fb_, grains_mono));
 
     int32_t rl;
     int32_t rr;
     reverb_.process(rev_in, rl, rr);
 
-    // grains are cut from the dry signal plus the reverb tail
-    rs_grain_l_ = grains_l_.process((input_left_ + rl) >> 1);
-    rs_grain_r_ = grains_r_.process((input_right_ + rr) >> 1);
+    // grains are cut from the reverb tail only (anti-alias filtered inside the shifter),
+    // so the octave blooms smoothly in the tail instead of doubling the dry signal
+    rs_grain_l_ = grains_l_.process(rl);
+    rs_grain_r_ = grains_r_.process(rr);
 
-    RsMix(rl + fxplus::mulq(rs_grain_l_, kGrainWetLevel),
-          rr + fxplus::mulq(rs_grain_r_, kGrainWetLevel));
+    // +3.5 dB make-up for the input headroom, plus a little of the shifted tail directly
+    const int32_t direct = rs_shimmer_fb_ >> 1;
+    RsMix((rl * 3 >> 1) + fxplus::mulq(rs_grain_l_, direct),
+          (rr * 3 >> 1) + fxplus::mulq(rs_grain_r_, direct));
 }
 
 void AppFxWizardPlus::ModeMosaic()
@@ -219,15 +222,15 @@ void AppFxWizardPlus::UiReverbShimmer(int32_t dry_wet, int32_t feedback, int32_t
     }
     else // SHIMMER
     {
-        reverb_.setDecay(rs_lerp(26214, 31130, f)); // 0.80 .. 0.95
-        reverb_.setDamping(22938);
-        reverb_.setSize(65536);
+        reverb_.setDecay(rs_lerp(27853, 31457, f)); // 0.85 .. 0.96
+        reverb_.setDamping(24576);
+        reverb_.setSize(72090);                     // 1.1 x plate
         reverb_.setPredelay(800);
-        reverb_.setModDepth(6 * 256);
+        reverb_.setModDepth(5 * 256);
         reverb_.setFreeze(false);
 
-        // FEEDBACK = how much of the pitched signal goes back into the reverb
-        rs_shimmer_fb_ = rs_lerp(0, 21299, f); // max 0.65
+        // FEEDBACK = how much of the pitched tail goes back into the reverb (0 = plain reverb)
+        rs_shimmer_fb_ = rs_lerp(0, 19661, f); // max 0.6
 
         // TIME = interval
         int32_t step = (t * kShimmerSteps) >> 15;
@@ -237,11 +240,20 @@ void AppFxWizardPlus::UiReverbShimmer(int32_t dry_wet, int32_t feedback, int32_t
         }
         const uint32_t ratio = kShimmerRatios[step];
 
-        // STEREO = clean shimmer (long grains) .. granular cloud (short grains, random spray)
-        const uint32_t len = static_cast<uint32_t>(rs_lerp(5300, 1100, s));   // 120 ms .. 25 ms
-        const uint32_t spray = static_cast<uint32_t>(rs_lerp(0, 11000, s));   // 0 .. 250 ms
+        // STEREO: first 35 % = clean shimmer (160 ms grains, no randomness),
+        // above that it morphs into a granular cloud (short grains, random spray)
+        uint32_t len = 7000;
+        uint32_t spray = 0;
+        if (s > 11469)
+        {
+            const int32_t mm = static_cast<int32_t>((static_cast<int64_t>(s - 11469) << 15) / (32767 - 11469));
+            len = static_cast<uint32_t>(rs_lerp(7000, 1100, mm));   // 160 ms .. 25 ms
+            spray = static_cast<uint32_t>(rs_lerp(0, 11000, mm));   // 0 .. 250 ms
+        }
         grains_l_.setParams(ratio, len, spray);
         grains_r_.setParams(ratio, len, spray);
+        grains_l_.setTone(16384, 22938);  // anti-alias ~3.5 kHz 2-pole before, ~7 kHz after
+        grains_r_.setTone(16384, 22938);
 
         // TRIG = freeze the grain buffer (granular freeze)
         grains_l_.setFreeze(rs_freeze_);
