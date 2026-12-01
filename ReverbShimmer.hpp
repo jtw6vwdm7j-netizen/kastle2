@@ -42,7 +42,9 @@ SOFTWARE.
 #include <cstddef>
 #include <cstdint>
 
-// Hot audio code is placed in RAM (FASTCODE) - running it from flash is too slow on the RP2040.
+// The hot audio code (process functions) is force-inlined into the mode functions, which the
+// app places in RAM with FASTCODE - running it from flash is too slow on the RP2040.
+// (Inline functions themselves must not carry FASTCODE: "section type conflict".)
 #if __has_include("common/fastcode.hpp")
 #include "common/fastcode.hpp"
 #endif
@@ -240,7 +242,7 @@ public:
     void setFreeze(bool f) { freeze_ = f; }
 
     /** Mono in, stereo out. */
-    FASTCODE void process(int32_t in, int32_t &out_l, int32_t &out_r)
+    FXP_INLINE void process(int32_t in, int32_t &out_l, int32_t &out_r)
     {
         if (!ok_)
         {
@@ -416,7 +418,7 @@ public:
         post_ = post_q15 < 1000 ? 1000 : (post_q15 > 32767 ? 32767 : post_q15);
     }
 
-    FASTCODE int32_t process(int32_t in)
+    FXP_INLINE int32_t process(int32_t in)
     {
         if (!freeze_)
         {
@@ -604,7 +606,7 @@ public:
     /** While frozen: jump the scan head to a new random place (e.g. on clock). */
     void jump() { jump_req_ = true; }
 
-    FASTCODE void process(int32_t in_l, int32_t in_r, int32_t &out_l, int32_t &out_r)
+    FXP_INLINE void process(int32_t in_l, int32_t in_r, int32_t &out_l, int32_t &out_r)
     {
         const bool frz = freeze_;
         if (frz != was_frozen_)

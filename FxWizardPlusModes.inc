@@ -27,6 +27,12 @@ constexpr uint32_t kSemitoneRatios[] = {
 constexpr int32_t kSemitoneSteps = static_cast<int32_t>(sizeof(kSemitoneRatios) / sizeof(kSemitoneRatios[0]));
 
 
+/** One shared copy of the reverb in RAM for REVERB and SHIMMER (the RAM code area is only 16 KB). */
+FASTCODE void rs_reverb(fxplus::PlateReverb &rev, int32_t in, int32_t &out_l, int32_t &out_r)
+{
+    rev.process(in, out_l, out_r);
+}
+
 /** Pot value (POT_MIN..POT_MAX) -> 0..32767 */
 inline int32_t rs_norm(int32_t v)
 {
@@ -111,7 +117,7 @@ FASTCODE void AppFxWizardPlus::ModeReverb()
     }
     int32_t rl;
     int32_t rr;
-    reverb_.process((input_left_ + input_right_) >> 1, rl, rr);
+    rs_reverb(reverb_, (input_left_ + input_right_) >> 1, rl, rr);
     RsMix(rl, rr);
 }
 
@@ -132,7 +138,7 @@ FASTCODE void AppFxWizardPlus::ModeShimmer()
 
     int32_t rl;
     int32_t rr;
-    reverb_.process(rev_in, rl, rr);
+    rs_reverb(reverb_, rev_in, rl, rr);
 
     // grains are cut from the reverb tail only (anti-alias filtered inside the shifter),
     // so the octave blooms smoothly in the tail instead of doubling the dry signal
