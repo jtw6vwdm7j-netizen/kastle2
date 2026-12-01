@@ -82,7 +82,7 @@ void AppFxWizardPlus::ModeReverbShimmerInit()
     rs_ready_ = true;
 }
 
-void AppFxWizardPlus::RsMix(int32_t wet_l, int32_t wet_r)
+FASTCODE void AppFxWizardPlus::RsMix(int32_t wet_l, int32_t wet_r)
 {
     // smooth dry/wet and fade the wet signal in after a mode change
     rs_mix_ += (rs_mix_target_ - rs_mix_) >> 7;
@@ -101,7 +101,7 @@ void AppFxWizardPlus::RsMix(int32_t wet_l, int32_t wet_r)
     output_right_ = fxplus::sat16(fxplus::mulq(fxplus::sat16(input_right_), dry_gain) + fxplus::mulq(fxplus::sat16(wet_r), wet_gain));
 }
 
-void AppFxWizardPlus::ModeReverb()
+FASTCODE void AppFxWizardPlus::ModeReverb()
 {
     if (!rs_ready_)
     {
@@ -115,7 +115,7 @@ void AppFxWizardPlus::ModeReverb()
     RsMix(rl, rr);
 }
 
-void AppFxWizardPlus::ModeShimmer()
+FASTCODE void AppFxWizardPlus::ModeShimmer()
 {
     if (!rs_ready_)
     {
@@ -136,8 +136,9 @@ void AppFxWizardPlus::ModeShimmer()
 
     // grains are cut from the reverb tail only (anti-alias filtered inside the shifter),
     // so the octave blooms smoothly in the tail instead of doubling the dry signal
-    rs_grain_l_ = grains_l_.process(rl);
-    rs_grain_r_ = grains_r_.process(rr);
+    // one (mono) shifter is enough: the shimmer feedback is mono anyway, and it halves the CPU load
+    rs_grain_l_ = grains_l_.process((rl + rr) >> 1);
+    rs_grain_r_ = rs_grain_l_;
 
     // +3.5 dB make-up for the input headroom, plus a little of the shifted tail directly
     const int32_t direct = rs_shimmer_fb_ >> 1;
@@ -145,7 +146,7 @@ void AppFxWizardPlus::ModeShimmer()
           (rr * 3 >> 1) + fxplus::mulq(rs_grain_r_, direct));
 }
 
-void AppFxWizardPlus::ModeMosaic()
+FASTCODE void AppFxWizardPlus::ModeMosaic()
 {
     if (!rs_ready_)
     {

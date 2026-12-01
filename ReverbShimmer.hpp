@@ -42,6 +42,15 @@ SOFTWARE.
 #include <cstddef>
 #include <cstdint>
 
+// Hot audio code is placed in RAM (FASTCODE) - running it from flash is too slow on the RP2040.
+#if __has_include("common/fastcode.hpp")
+#include "common/fastcode.hpp"
+#endif
+#ifndef FASTCODE
+#define FASTCODE
+#endif
+#define FXP_INLINE inline __attribute__((always_inline))
+
 namespace fxplus
 {
 
@@ -49,19 +58,19 @@ namespace fxplus
 // Helpers
 // ---------------------------------------------------------------------------
 
-static inline int32_t sat16(int32_t x)
+FXP_INLINE int32_t sat16(int32_t x)
 {
     return x > 32767 ? 32767 : (x < -32768 ? -32768 : x);
 }
 
 /** Q15 multiply with rounding. |a| must stay below 65536. */
-static inline int32_t mulq(int32_t a, int32_t b)
+FXP_INLINE int32_t mulq(int32_t a, int32_t b)
 {
     return (a * b + 16384) >> 15;
 }
 
 /** Smooth cubic soft clipper, unity gain at small levels, saturates at +-1.0. */
-static inline int32_t softclip(int32_t x)
+FXP_INLINE int32_t softclip(int32_t x)
 {
     // scale by 2/3 so that the curve (3x - x^3)/2 has slope 1 at zero
     x = (x * 2) / 3;
@@ -78,7 +87,7 @@ static inline int32_t softclip(int32_t x)
 struct Rng
 {
     uint32_t s = 0x13572468u;
-    inline uint32_t next()
+    FXP_INLINE uint32_t next()
     {
         s ^= s << 13;
         s ^= s >> 17;
@@ -110,7 +119,7 @@ struct Line
         w = 0;
     }
 
-    inline void write(int32_t x)
+    FXP_INLINE void write(int32_t x)
     {
         buf[w] = static_cast<int16_t>(sat16(x));
         if (++w >= size)
@@ -120,7 +129,7 @@ struct Line
     }
 
     /** Sample written d writes ago (d = 1 is the newest). 1 <= d < size. */
-    inline int32_t tap(uint32_t d) const
+    FXP_INLINE int32_t tap(uint32_t d) const
     {
         int32_t i = static_cast<int32_t>(w) - static_cast<int32_t>(d);
         if (i < 0)
@@ -131,7 +140,7 @@ struct Line
     }
 
     /** Fractional tap, d16 in 16.16 samples, linear interpolation. */
-    inline int32_t tapFrac(uint32_t d16) const
+    FXP_INLINE int32_t tapFrac(uint32_t d16) const
     {
         const uint32_t di = d16 >> 16;
         const int32_t f = static_cast<int32_t>((d16 & 0xFFFFu) >> 1);
@@ -142,7 +151,7 @@ struct Line
 };
 
 /** Schroeder allpass on a Line, read-before-write. */
-static inline int32_t allpass(Line &l, uint32_t d, int32_t g, int32_t x)
+FXP_INLINE int32_t allpass(Line &l, uint32_t d, int32_t g, int32_t x)
 {
     const int32_t v = l.tap(d);
     const int32_t u = sat16(x + mulq(g, v));
@@ -151,7 +160,7 @@ static inline int32_t allpass(Line &l, uint32_t d, int32_t g, int32_t x)
 }
 
 /** Allpass with a fractional (modulated) delay. */
-static inline int32_t allpassFrac(Line &l, uint32_t d16, int32_t g, int32_t x)
+FXP_INLINE int32_t allpassFrac(Line &l, uint32_t d16, int32_t g, int32_t x)
 {
     const int32_t v = l.tapFrac(d16);
     const int32_t u = sat16(x + mulq(g, v));
@@ -231,7 +240,7 @@ public:
     void setFreeze(bool f) { freeze_ = f; }
 
     /** Mono in, stereo out. */
-    inline void process(int32_t in, int32_t &out_l, int32_t &out_r)
+    FASTCODE void process(int32_t in, int32_t &out_l, int32_t &out_r)
     {
         if (!ok_)
         {
@@ -299,12 +308,12 @@ public:
 private:
     static constexpr uint32_t kMargin = 40;
     static constexpr uint32_t scaled(uint32_t base) { return ((base * kMaxSize16) >> 16) + kMargin; }
-    static inline uint32_t S(uint32_t base, uint32_t sz)
+    static FXP_INLINE uint32_t S(uint32_t base, uint32_t sz)
     {
         const uint32_t v = (base * sz) >> 16;
         return v < 1 ? 1 : v;
     }
-    static inline uint32_t clampD(uint32_t base16, int32_t mod16)
+    static FXP_INLINE uint32_t clampD(uint32_t base16, int32_t mod16)
     {
         int32_t v = static_cast<int32_t>(base16) + mod16;
         return static_cast<uint32_t>(v < 65536 ? 65536 : v);
@@ -407,7 +416,7 @@ public:
         post_ = post_q15 < 1000 ? 1000 : (post_q15 > 32767 ? 32767 : post_q15);
     }
 
-    inline int32_t process(int32_t in)
+    FASTCODE int32_t process(int32_t in)
     {
         if (!freeze_)
         {
@@ -595,7 +604,7 @@ public:
     /** While frozen: jump the scan head to a new random place (e.g. on clock). */
     void jump() { jump_req_ = true; }
 
-    inline void process(int32_t in_l, int32_t in_r, int32_t &out_l, int32_t &out_r)
+    FASTCODE void process(int32_t in_l, int32_t in_r, int32_t &out_l, int32_t &out_r)
     {
         const bool frz = freeze_;
         if (frz != was_frozen_)
