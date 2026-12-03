@@ -144,10 +144,22 @@ struct Line
     /** Fractional tap, d16 in 16.16 samples, linear interpolation. */
     FXP_INLINE int32_t tapFrac(uint32_t d16) const
     {
+        // one index computation for both neighbours (same result as two tap() calls)
         const uint32_t di = d16 >> 16;
         const int32_t f = static_cast<int32_t>((d16 & 0xFFFFu) >> 1);
-        const int32_t a = tap(di);
-        const int32_t b = tap(di + 1);
+        int32_t i = static_cast<int32_t>(w) - static_cast<int32_t>(di);
+        if (i < 0)
+        {
+            i += static_cast<int32_t>(size);
+        }
+        // the older neighbour sits one sample further back, i.e. at i - 1
+        int32_t j = i - 1;
+        if (j < 0)
+        {
+            j += static_cast<int32_t>(size);
+        }
+        const int32_t a = buf[i];
+        const int32_t b = buf[j];
         return a + (((b - a) * f) >> 15);
     }
 };

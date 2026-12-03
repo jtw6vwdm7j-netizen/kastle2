@@ -114,6 +114,11 @@ def main():
     volatile int32_t rs_shimmer_fb_ = 0;
     int32_t rs_mix_ = 0;
     int32_t rs_fade_ = 0;
+    int32_t rs_sm_a_ = 0;              // smoothed control values (anti-zipper)
+    int32_t rs_sm_f_ = 0;
+    int32_t rs_sm_t_ = 0;
+    int32_t rs_sm_s_ = 0;
+    bool rs_sm_init_ = false;
     int32_t rs_grain_l_ = 0;
     int32_t rs_grain_r_ = 0;
     void ReverbShimmerAttach();

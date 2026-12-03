@@ -45,6 +45,22 @@ inline int32_t rs_lerp(int32_t a, int32_t b, int32_t x)
 {
     return a + static_cast<int32_t>((static_cast<int64_t>(b - a) * x) >> 15);
 }
+
+/** Glide between the entries of a ratio table; x in 0..32767 spans the whole table.
+ *  No jumps between neighbouring steps, so turning TIME never clicks. */
+inline uint32_t rs_table(const uint32_t *tbl, int32_t count, int32_t x)
+{
+    const int64_t pos = static_cast<int64_t>(x) * (count - 1); // 0 .. (count-1) * 32767
+    int32_t idx = static_cast<int32_t>(pos >> 15);
+    if (idx >= count - 1)
+    {
+        return tbl[count - 1];
+    }
+    const int32_t frac = static_cast<int32_t>(pos & 32767);
+    const int64_t a = tbl[idx];
+    const int64_t b = tbl[idx + 1];
+    return static_cast<uint32_t>(a + (((b - a) * frac) >> 15));
+}
 } // namespace
 
 void AppFxWizardPlus::ReverbShimmerAttach()
@@ -83,6 +99,7 @@ void AppFxWizardPlus::ModeReverbShimmerInit()
     rs_grain_r_ = 0;
     rs_fade_ = 0;
     rs_freeze_ = false;
+    rs_sm_init_ = false; // controls snap to their current position on mode entry
 
     std::atomic_signal_fence(std::memory_order_seq_cst);
     rs_ready_ = true;
@@ -174,10 +191,32 @@ void AppFxWizardPlus::UiReverbShimmer(int32_t dry_wet, int32_t feedback, int32_t
     feedback_volume_ = Q15_ZERO;
     feedback_delay_ = 100;
 
-    const int32_t a = rs_norm(dry_wet);
-    const int32_t f = rs_norm(feedback);
-    const int32_t t = rs_norm(time);
-    const int32_t s = rs_norm(stereo);
+    // Anti-zipper: glide the control values instead of jumping to them.
+    // Turning a knob (or a square LFO on it) then changes the sound smoothly
+    // instead of stepping, which is what made the pot sound like a crackle.
+    const int32_t raw_a = rs_norm(dry_wet);
+    const int32_t raw_f = rs_norm(feedback);
+    const int32_t raw_t = rs_norm(time);
+    const int32_t raw_s = rs_norm(stereo);
+    if (!rs_sm_init_)
+    {
+        rs_sm_a_ = raw_a;
+        rs_sm_f_ = raw_f;
+        rs_sm_t_ = raw_t;
+        rs_sm_s_ = raw_s;
+        rs_sm_init_ = true;
+    }
+    else
+    {
+        rs_sm_a_ += (raw_a - rs_sm_a_) >> 3;
+        rs_sm_f_ += (raw_f - rs_sm_f_) >> 4;
+        rs_sm_t_ += (raw_t - rs_sm_t_) >> 4;
+        rs_sm_s_ += (raw_s - rs_sm_s_) >> 4;
+    }
+    const int32_t a = rs_sm_a_;
+    const int32_t f = rs_sm_f_;
+    const int32_t t = rs_sm_t_;
+    const int32_t s = rs_sm_s_;
 
     rs_mix_target_ = a;
 
@@ -185,12 +224,8 @@ void AppFxWizardPlus::UiReverbShimmer(int32_t dry_wet, int32_t feedback, int32_t
 
     if (mode_ == Mode::REVERB)
     {
-        // FEEDBACK = decay time, the last few percent = (almost) endless
-        int32_t decay = rs_lerp(9830, 32113, f); // 0.30 .. 0.98
-        if (f > 31800)
-        {
-            decay = 32604; // 0.995
-        }
+        // FEEDBACK = decay time, 0.30 .. 0.995 (one continuous curve, no jump at the top)
+        const int32_t decay = rs_lerp(9830, 32604, f);
         reverb_.setDecay(decay);
         reverb_.setDamping(rs_lerp(29491, 19661, f)); // long tails get darker
         // TIME = room size (small room .. huge hall) and predelay
@@ -203,12 +238,8 @@ void AppFxWizardPlus::UiReverbShimmer(int32_t dry_wet, int32_t feedback, int32_t
     else if (mode_ == Mode::MOSAIC)
     {
         // TIME = pitch, chromatic -12 .. +12 semitones (TIME CV / stepped CV can sequence it)
-        int32_t semi = (t * kSemitoneSteps) >> 15;
-        if (semi >= kSemitoneSteps)
-        {
-            semi = kSemitoneSteps - 1;
-        }
-        cloud_.setPitch(kSemitoneRatios[semi]);
+        // glides between the semitone ratios, so no step clicks while turning
+        cloud_.setPitch(rs_table(kSemitoneRatios, kSemitoneSteps, t));
 
         // FEEDBACK = texture: few long grains (left) .. many tiny grains (right)
         const int32_t inv = 32767 - f;
